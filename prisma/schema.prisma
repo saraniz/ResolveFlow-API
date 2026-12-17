@@ -1,0 +1,232 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+// Generates Prisma Client for our TypeScript application
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Defines the database provider
+datasource db {
+  provider = "postgresql"
+
+  // Used for application database connections
+  url = env("DATABASE_URL")
+}
+
+enum PlatformRole {
+  USER
+  PLATFORM_ADMIN
+}
+
+enum MembershipRole {
+  OWNER
+  ADMIN
+  SUPPORT_AGENT
+  CUSTOMER
+}
+
+enum IssueStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_FOR_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum IssuePriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum IssueSource {
+  PORTAL
+  API
+}
+
+model User {
+  // here @id make this is the primary key field
+  // @default(uuid()): Automatically generates a UUID.
+  // @db.Uuid: Stores it using PostgreSQL's native UUID type.
+  //@db tells Prisma to use a specific native database column type (PostgreSQL in your case) instead of Prisma's default type mapping
+  id           String       @id @default(uuid()) @db.Uuid()
+  fullName     String       @db.VarChar(100)
+  email        String       @unique @db.VarChar(255)
+  passwordHash String
+  platformRole PlatformRole @default(USER)
+  isActive     Boolean      @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt // @updatedAt automatically sets the field to the current timestamp whenever the record is created or updated
+
+  // one-to-many relationship...User has many memberships [user can be customer in one org and can be admin in another org]
+  // [] means this is a list/relation field on the User side (the "many" side of one-to-many).
+  memberships     Membership[]
+  // createdIssues: one User -> many Issues (creator). @relation("IssueCreator") names this relation so Prisma can
+  // pair it with Issue.createdBy @relation("IssueCreator") below. Required because two Issue fields point to User.
+  createdIssues   Issue[]         @relation("IssueCreator")
+  // assignedIssues: one User -> many Issues (assignee). @relation("IssueAssignee") pairs with Issue.assignedTo.
+  assignedIssues  Issue[]         @relation("IssueAssignee")
+  // issueComments: one User -> many IssueComments. No @relation(name) needed because IssueComment has only one field pointing to User.
+  issueComments   IssueComment[]
+  // issueActivities: one User -> many IssueActivities. Same as above, Prisma infers the pairing automatically.
+  issueActivities IssueActivity[]
+  // createdApiKeys: one User -> many ApiKeys. Named @relation("ApiKeyCreator") pairs with ApiKey.createdBy.
+  createdApiKeys  ApiKey[]         @relation("ApiKeyCreator")
+}
+
+model Organization {
+  id          String  @id @default(uuid()) @db.Uuid()
+  orgName     String  @db.VarChar(150)
+  slug        String  @unique @db.VarChar(100)
+  description String? @db.VarChar(500)
+  isActive    Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships Membership[] // org has different membership roles
+  // issues: back-relation from Organization to Issue. Pairs with Issue.organization @relation(fields: [organizationId]...).
+  issues      Issue[] // org has many issues
+  // apiKeys: back-relation from Organization to ApiKey. Pairs with ApiKey.organization.
+  apiKeys     ApiKey[] // org has many api keys
+}
+
+model Membership {
+  id     String         @id @default(uuid()) @db.Uuid()
+  userId String         @db.Uuid
+  orgId  String         @db.Uuid
+  role   MembershipRole
+
+  joinedAt DateTime @default(now())
+
+  // onDelete: Cascade — tells the database what happens to the child row when the parent record is deleted.
+  // If a User is deleted, all Membership rows referencing that userId are automatically deleted too.
+  // If an Organization is deleted, all Membership rows referencing that orgId are automatically deleted too.
+  // fields: [userId] is the foreign key column on Membership; references: [id] is the primary key on User.
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Same pattern: fields [orgId] on Membership references [id] on Organization.
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  // @@unique([userId, orgId]) — a composite unique constraint on the model (table level). It prevents duplicate combinations of userId + orgId.
+  @@unique([userId, orgId])
+}
+
+model Issue {
+  id             String  @id @default(uuid()) @db.Uuid
+  organizationId String  @db.Uuid
+  createdById    String  @db.Uuid // the user that created the issue
+  assignedToId   String? @db.Uuid // the user that assign for handle the issue
+
+  title       String        @db.VarChar(200)
+  description String
+  // mediaUrl: optional URL to an attached image/video for the issue. Nullable so issues can exist without media.
+  mediaUrl    String?       @db.VarChar(500)
+  // source: how the issue was created — PORTAL (customer portal) or API (external integration).
+  source      IssueSource   @default(PORTAL)
+  // reporterName: name of the person reporting the issue (for API-created issues).
+  reporterName String?      @db.VarChar(100)
+  // reporterEmail: email of the person reporting the issue (for API-created issues).
+  reporterEmail String?     @db.VarChar(255)
+  status      IssueStatus   @default(OPEN)
+  priority    IssuePriority @default(MEDIUM)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // organization: many Issues -> one Organization. fields [organizationId] on Issue references [id] on Organization.
+  // onDelete: Cascade means deleting an Organization deletes its Issues.
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // createdBy: many Issues -> one User (creator). Named @relation("IssueCreator") pairs with User.createdIssues.
+  // fields [createdById] on Issue references [id] on User. onDelete: Cascade deletes Issues when their creator User is deleted.
+  createdBy    User         @relation("IssueCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  // assignedTo: many Issues -> one User (assignee). Optional (User?) since an issue may be unassigned.
+  // @relation("IssueAssignee") pairs with User.assignedIssues. No onDelete here (assignee deletion won't cascade-delete issues).
+  assignedTo   User?        @relation("IssueAssignee", fields: [assignedToId], references: [id])
+
+  // comments: one Issue -> many IssueComments. Back-relation pairs with IssueComment.issue.
+  comments   IssueComment[]
+  // activities: one Issue -> many IssueActivities. Back-relation pairs with IssueActivity.issue.
+  activities IssueActivity[]
+
+  // @@index creates a database index on the listed column(s) to speed up queries that filter/sort on them.
+  // @@index([organizationId]) — speeds up fetching all issues of an organization.
+  @@index([organizationId])
+  // @@index([createdById]) — speeds up fetching issues created by a specific user.
+  @@index([createdById])
+  // @@index([assignedToId]) — speeds up fetching issues assigned to a specific user.
+  @@index([assignedToId])
+  // @@index([organizationId, status]) — composite index for filtering issues by org + status together.
+  @@index([organizationId, status])
+  // @@index([organizationId, priority]) — composite index for filtering issues by org + priority together.
+  @@index([organizationId, priority])
+}
+
+model IssueComment {
+  id        String   @id @default(uuid()) @db.Uuid
+  issueId   String   @db.Uuid
+  userId    String   @db.Uuid
+  content   String
+  createdAt DateTime @default(now())
+
+  // issue: many IssueComments -> one Issue. fields [issueId] references [id] on Issue. onDelete: Cascade removes comments when their issue is deleted.
+  // user: many IssueComments -> one User who wrote the comment. fields [userId] references [id] on User.
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id])
+
+  @@index([issueId])
+}
+
+model IssueActivity {
+  id      String @id @default(uuid()) @db.Uuid
+  issueId String @db.Uuid
+  userId  String @db.Uuid
+
+  action   String  @db.VarChar(50)
+  oldValue String?
+  newValue String?
+
+  createdAt DateTime @default(now())
+
+  // issue: many IssueActivities -> one Issue. fields [issueId] references [id] on Issue. onDelete: Cascade removes activities when their issue is deleted.
+  // user: many IssueActivities -> one User who performed the action. fields [userId] references [id] on User.
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id])
+
+  @@index([issueId, createdAt])
+}
+
+// ApiKey stores an organization-specific API key used by external applications
+// to authenticate and submit issues through the integration endpoint.
+// The actual API key value is never stored — only its SHA-256 hash (keyHash).
+model ApiKey {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  createdById    String   @db.Uuid
+
+  // name: human-readable label for the key, e.g. "E-commerce Website".
+  name      String   @db.VarChar(100)
+  // keyPrefix: first 16 characters of the key, shown in lists so users can identify it without exposing the full key.
+  keyPrefix String   @db.VarChar(30)
+  // keyHash: SHA-256 hash of the full API key. Unique so no two keys collide. Never the plaintext key.
+  keyHash   String   @unique
+
+  lastUsedAt DateTime? // last time the key successfully authenticated a request.
+  expiresAt  DateTime? // optional expiration; after this, the key is rejected.
+  revokedAt  DateTime? // when the key was revoked (soft delete). Null means active.
+
+  createdAt DateTime @default(now())
+
+  // organization: many ApiKeys -> one Organization. fields [organizationId] references [id] on Organization.
+  // onDelete: Cascade deletes all API keys when their organization is deleted.
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // createdBy: many ApiKeys -> one User (who generated the key). Named @relation("ApiKeyCreator") pairs with User.createdApiKeys.
+  createdBy    User         @relation("ApiKeyCreator", fields: [createdById], references: [id])
+
+  @@index([organizationId])
+}
